@@ -47,18 +47,6 @@ const Upload = () => {
         };
 
         try {
-            // Read the text first: it needs no network, so an unreadable PDF fails
-            // immediately instead of after two uploads we'd have to clean up.
-            setStatusText('Reading your resume...');
-            const extracted = await extractPdfText(file);
-            if (extracted.text.trim().length < 100) {
-                return fail(
-                    extracted.error
-                        ? `Could not read this PDF (${extracted.error}). Make sure it isn't corrupt or password-protected.`
-                        : "We couldn't find any text in this PDF — it looks like a scan or an image export. Re-save it as a text-based PDF and try again."
-                );
-            }
-
             setStatusText('Uploading the file...');
             uploadedFile = await fs.upload([file]);
             if(!uploadedFile) return fail('Failed to upload your resume. Check your connection and try again.');
@@ -77,11 +65,35 @@ const Upload = () => {
                 return fail('Failed to upload the resume preview image. Try again.');
             }
 
+            const resumePath = uploadedFile.path;
+
+            // Attach the PDF: the model reads the real document, so layout, spacing
+            // and visual hierarchy are all genuinely assessable. Extracted text is a
+            // degraded fallback — it loses columns and alignment, which makes
+            // formatting feedback unreliable — used only if the attachment fails.
+            // It has failed before: `claude-sonnet-4` serves plain text but rejects
+            // attachments with `upstream_provider_unavailable`.
+            const requestFeedback = async (strict: boolean) => {
+                try {
+                    return await ai.feedback(
+                        prepareInstructions({ jobTitle, jobDescription, strict }),
+                        resumePath
+                    );
+                } catch (err) {
+                    console.warn('[analyze] PDF attachment rejected, falling back to extracted text', err);
+                    setStatusText('Retrying without the attachment...');
+                    const extracted = await extractPdfText(file);
+                    // Nothing to fall back to (scanned PDF): surface the original error.
+                    if (extracted.text.trim().length < 100) throw err;
+                    return await ai.feedback(
+                        prepareInstructions({ jobTitle, jobDescription, resumeText: extracted.text, strict })
+                    );
+                }
+            };
+
             setStatusText('Analyzing your resume...');
 
-            let response = await ai.feedback(
-                prepareInstructions({ jobTitle, jobDescription, resumeText: extracted.text })
-            );
+            let response = await requestFeedback(false);
 
             if (!response) {
                 await cleanupUploads();
@@ -92,9 +104,7 @@ const Upload = () => {
 
             if (!feedback) {
                 setStatusText('Retrying with stricter format...');
-                response = await ai.feedback(
-                    prepareInstructions({ jobTitle, jobDescription, resumeText: extracted.text, strict: true })
-                );
+                response = await requestFeedback(true);
                 if (response) {
                     feedback = parseFeedbackResponse(extractFeedbackText(response));
                 }
