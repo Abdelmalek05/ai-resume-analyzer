@@ -73,7 +73,10 @@ interface PuterStore {
       testMode?: boolean,
       options?: PuterChatOptions
     ) => Promise<AIResponse | undefined>;
-    feedback: (message: string) => Promise<AIResponse | undefined>;
+    feedback: (
+      message: string,
+      path?: string
+    ) => Promise<AIResponse | undefined>;
     img2txt: (
       image: string | File | Blob,
       testMode?: boolean
@@ -290,17 +293,43 @@ export const usePuterStore = create<PuterStore>((set, get) => {
     >;
   };
 
-  const feedback = async (message: string) => {
+  /**
+   * Ask the model for resume feedback.
+   *
+   * With `path`, the stored PDF is attached and the model reads the real
+   * document — layout included — straight from the user's Puter drive. This is
+   * the normal path and produces the best feedback.
+   *
+   * Without `path`, `message` is sent as a plain string. That is the degraded
+   * fallback for when the attachment fails; callers must inline the resume text
+   * themselves via `prepareInstructions({ resumeText })`.
+   *
+   * Note: document support is model-dependent. `claude-sonnet-4` serves plain
+   * text but rejects attachments with `upstream_provider_unavailable`, which is
+   * how this broke before. Re-test attachments whenever FEEDBACK_MODEL changes.
+   */
+  const feedback = async (message: string, path?: string) => {
     const puter = getPuter();
     if (!puter) {
       setError("Puter.js not available");
       return;
     }
 
-    // Plain-string prompt, no file attachment. The resume text is extracted
-    // client-side (see lib/pdf2img.ts) and inlined into `message`. Attaching the
-    // stored PDF via a `{ type: "file", puter_path }` block stopped working and
-    // failed upstream with `upstream_provider_unavailable`.
+    if (path) {
+      return puter.ai.chat(
+        [
+          {
+            role: "user",
+            content: [
+              { type: "file", puter_path: path },
+              { type: "text", text: message },
+            ],
+          },
+        ],
+        { model: FEEDBACK_MODEL }
+      ) as Promise<AIResponse | undefined>;
+    }
+
     return puter.ai.chat(message, { model: FEEDBACK_MODEL }) as Promise<
       AIResponse | undefined
     >;
@@ -390,7 +419,7 @@ export const usePuterStore = create<PuterStore>((set, get) => {
         testMode?: boolean,
         options?: PuterChatOptions
       ) => chat(prompt, imageURL, testMode, options),
-      feedback: (message: string) => feedback(message),
+      feedback: (message: string, path?: string) => feedback(message, path),
       img2txt: (image: string | File | Blob, testMode?: boolean) =>
         img2txt(image, testMode),
     },

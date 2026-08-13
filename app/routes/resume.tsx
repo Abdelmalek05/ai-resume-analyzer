@@ -132,36 +132,32 @@ const Resume = () => {
                 return failReanalyze(`The original PDF (${storedResume.resumePath}) is no longer in storage, so we can't re-analyze it. You'll need to upload it again.`);
             }
 
-            setReanalyzeStatus('Reading the resume text...');
-            const extracted = await extractPdfText(pdfBlob);
-            if (extracted.text.trim().length < 100) {
-                return failReanalyze(
-                    extracted.error
-                        ? `Could not read the stored PDF (${extracted.error}).`
-                        : "We couldn't find any text in the stored PDF — it looks like a scan or an image export. Upload a text-based PDF instead."
-                );
-            }
-
-            setReanalyzeStatus('Running the AI analysis...');
-            let response = await ai.feedback(
-                prepareInstructions({
+            // Attach the stored PDF so the model sees real layout; fall back to
+            // extracted text only if the attachment is rejected. See upload.tsx.
+            const requestFeedback = async (strict: boolean) => {
+                const base = {
                     jobTitle: storedResume.jobTitle || '',
                     jobDescription: storedResume.jobDescription || '',
-                    resumeText: extracted.text,
-                })
-            );
+                    strict,
+                };
+                try {
+                    return await ai.feedback(prepareInstructions(base), storedResume.resumePath);
+                } catch (err) {
+                    console.warn('[reanalyze] PDF attachment rejected, falling back to extracted text', err);
+                    setReanalyzeStatus('Retrying without the attachment...');
+                    const extracted = await extractPdfText(pdfBlob);
+                    if (extracted.text.trim().length < 100) throw err;
+                    return await ai.feedback(prepareInstructions({ ...base, resumeText: extracted.text }));
+                }
+            };
+
+            setReanalyzeStatus('Running the AI analysis...');
+            let response = await requestFeedback(false);
             let newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
 
             if (!newFeedback) {
                 setReanalyzeStatus('Retrying with stricter format...');
-                response = await ai.feedback(
-                    prepareInstructions({
-                        jobTitle: storedResume.jobTitle || '',
-                        jobDescription: storedResume.jobDescription || '',
-                        resumeText: extracted.text,
-                        strict: true,
-                    })
-                );
+                response = await requestFeedback(true);
                 newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
             }
 
