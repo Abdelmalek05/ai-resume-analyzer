@@ -3,6 +3,8 @@ import {useEffect, useState} from "react";
 import {usePuterStore} from "~/lib/puter";
 import {normalizeFeedback, parseFeedbackResponse, extractFeedbackText} from "~/lib/feedback";
 import {prepareInstructions} from "../../constants";
+import {getErrorMessage} from "~/lib/utils";
+import {extractPdfText} from "~/lib/pdf2img";
 import Summary from "~/components/feedback/Summary";
 import ATS from "~/components/feedback/ATS";
 import Details from "~/components/feedback/Details";
@@ -118,51 +120,66 @@ const Resume = () => {
         setReanalyzeError(null);
         setReanalyzeStatus('Checking the stored resume file...');
 
-        const pdfBlob = await fs.read(storedResume.resumePath);
-        if (!pdfBlob) {
+        const failReanalyze = (message: string) => {
             setReanalyzing(false);
             setReanalyzeStatus(null);
-            setReanalyzeError(`The original PDF (${storedResume.resumePath}) is no longer in storage, so we can't re-analyze it. You'll need to upload it again.`);
-            return;
-        }
+            setReanalyzeError(message);
+        };
 
-        setReanalyzeStatus('Running the AI analysis...');
-        let response = await ai.feedback(
-            storedResume.resumePath,
-            prepareInstructions({
-                jobTitle: storedResume.jobTitle || '',
-                jobDescription: storedResume.jobDescription || '',
-            })
-        );
-        let newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
+        try {
+            const pdfBlob = await fs.read(storedResume.resumePath);
+            if (!pdfBlob) {
+                return failReanalyze(`The original PDF (${storedResume.resumePath}) is no longer in storage, so we can't re-analyze it. You'll need to upload it again.`);
+            }
 
-        if (!newFeedback) {
-            setReanalyzeStatus('Retrying with stricter format...');
-            response = await ai.feedback(
-                storedResume.resumePath,
+            setReanalyzeStatus('Reading the resume text...');
+            const extracted = await extractPdfText(pdfBlob);
+            if (extracted.text.trim().length < 100) {
+                return failReanalyze(
+                    extracted.error
+                        ? `Could not read the stored PDF (${extracted.error}).`
+                        : "We couldn't find any text in the stored PDF — it looks like a scan or an image export. Upload a text-based PDF instead."
+                );
+            }
+
+            setReanalyzeStatus('Running the AI analysis...');
+            let response = await ai.feedback(
                 prepareInstructions({
                     jobTitle: storedResume.jobTitle || '',
                     jobDescription: storedResume.jobDescription || '',
-                    strict: true,
+                    resumeText: extracted.text,
                 })
             );
-            newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
-        }
+            let newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
 
-        if (!newFeedback) {
+            if (!newFeedback) {
+                setReanalyzeStatus('Retrying with stricter format...');
+                response = await ai.feedback(
+                    prepareInstructions({
+                        jobTitle: storedResume.jobTitle || '',
+                        jobDescription: storedResume.jobDescription || '',
+                        resumeText: extracted.text,
+                        strict: true,
+                    })
+                );
+                newFeedback = response ? parseFeedbackResponse(extractFeedbackText(response)) : null;
+            }
+
+            if (!newFeedback) {
+                return failReanalyze('The AI returned a response we could not parse, even after a retry. Try again in a moment.');
+            }
+
+            setReanalyzeStatus('Saving updated feedback...');
+            const updated: StoredResume = { ...storedResume, feedback: newFeedback };
+            await kv.set(`resume:${id}`, JSON.stringify(updated));
+            setStoredResume(updated);
+            setFeedback(newFeedback);
             setReanalyzing(false);
             setReanalyzeStatus(null);
-            setReanalyzeError('The AI returned a response we could not parse, even after a retry. Try again in a moment.');
-            return;
+        } catch (err) {
+            console.error('[reanalyze] failed', err);
+            return failReanalyze(getErrorMessage(err, 'Something went wrong while re-analyzing this resume. Please try again.'));
         }
-
-        setReanalyzeStatus('Saving updated feedback...');
-        const updated: StoredResume = { ...storedResume, feedback: newFeedback };
-        await kv.set(`resume:${id}`, JSON.stringify(updated));
-        setStoredResume(updated);
-        setFeedback(newFeedback);
-        setReanalyzing(false);
-        setReanalyzeStatus(null);
     };
 
     const showIncompleteFeedbackState = hasLoaded && !feedback;

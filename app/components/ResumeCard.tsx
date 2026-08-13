@@ -1,6 +1,6 @@
 import {Link} from "react-router";
 import ScoreCircle from "~/components/ScoreCircle";
-import {useEffect, useState, type MouseEvent} from "react";
+import {useEffect, useState} from "react";
 import {usePuterStore} from "~/lib/puter";
 
 interface ResumeCardProps {
@@ -37,22 +37,50 @@ const ResumeCard = ({ resume: { id, companyName, jobTitle, feedback, imagePath }
         };
     }, [imagePath]);
 
-    const handleDeleteClick = (e: MouseEvent<HTMLButtonElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
+    // The button is a sibling of the Link, not a child, so there is no
+    // navigation to suppress here.
+    const handleDeleteClick = () => {
         onDelete?.(id);
     };
 
     return (
-        <Link to={`/resume/${id}`} className="resume-card animate-in fade-in duration-1000 relative">
+        // The card is a plain container: nesting a <button> inside an <a> is
+        // invalid HTML and makes keyboard/screen-reader behaviour unpredictable,
+        // so the Link wraps only the content and the delete button sits beside it.
+        <div className="resume-card animate-in fade-in duration-1000 relative">
+            <Link to={`/resume/${id}`} className="flex flex-col gap-8 flex-1">
+                <div className="resume-card-header">
+                    <div className="flex flex-col gap-2">
+                        {companyName && <h2 className="!text-black font-bold break-words">{companyName}</h2>}
+                        {jobTitle && <h3 className="text-lg break-words text-gray-500">{jobTitle}</h3>}
+                        {!companyName && !jobTitle && <h2 className="!text-black font-bold">Resume</h2>}
+                    </div>
+                    <div className="flex-shrink-0">
+                        <ScoreCircle score={overallScore} />
+                    </div>
+                </div>
+                {resumeUrl && (
+                    <div className="gradient-border animate-in fade-in duration-1000">
+                        <div className="w-full h-full">
+                            <img
+                                src={resumeUrl}
+                                alt="resume"
+                                className="w-full h-[350px] max-sm:h-[200px] object-cover object-top"
+                            />
+                        </div>
+                    </div>
+                )}
+            </Link>
             {onDelete && (
                 <button
                     type="button"
                     onClick={handleDeleteClick}
                     disabled={isDeleting}
-                    aria-label="Delete resume"
+                    aria-label={`Delete ${companyName || jobTitle || 'resume'}`}
                     title="Delete resume"
-                    className="absolute top-3 right-3 z-10 w-9 h-9 flex items-center justify-center rounded-full bg-white/95 text-gray-500 hover:bg-red-50 hover:text-red-600 shadow-md border border-gray-200 hover:border-red-300 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    // Bottom-right, clear of the ScoreCircle in the header, and 44px
+                    // square to meet the minimum touch target for a destructive action.
+                    className="absolute bottom-3 right-3 z-10 w-11 h-11 flex items-center justify-center rounded-full bg-white/95 backdrop-blur-sm text-gray-500 hover:bg-red-50 hover:text-red-600 shadow-md border border-gray-200 hover:border-red-300 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500"
                 >
                     <svg
                         xmlns="http://www.w3.org/2000/svg"
@@ -62,7 +90,7 @@ const ResumeCard = ({ resume: { id, companyName, jobTitle, feedback, imagePath }
                         strokeWidth="2"
                         strokeLinecap="round"
                         strokeLinejoin="round"
-                        className="w-4 h-4"
+                        className="w-5 h-5"
                         aria-hidden="true"
                     >
                         <path d="M3 6h18" />
@@ -73,28 +101,7 @@ const ResumeCard = ({ resume: { id, companyName, jobTitle, feedback, imagePath }
                     </svg>
                 </button>
             )}
-            <div className="resume-card-header">
-                <div className="flex flex-col gap-2">
-                    {companyName && <h2 className="!text-black font-bold break-words">{companyName}</h2>}
-                    {jobTitle && <h3 className="text-lg break-words text-gray-500">{jobTitle}</h3>}
-                    {!companyName && !jobTitle && <h2 className="!text-black font-bold">Resume</h2>}
-                </div>
-                <div className="flex-shrink-0">
-                    <ScoreCircle score={overallScore} />
-                </div>
-            </div>
-            {resumeUrl && (
-                <div className="gradient-border animate-in fade-in duration-1000">
-                    <div className="w-full h-full">
-                        <img
-                            src={resumeUrl}
-                            alt="resume"
-                            className="w-full h-[350px] max-sm:h-[200px] object-cover object-top"
-                        />
-                    </div>
-                </div>
-                )}
-        </Link>
+        </div>
     )
 }
 export default ResumeCard

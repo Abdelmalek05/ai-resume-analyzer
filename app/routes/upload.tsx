@@ -3,8 +3,8 @@ import Navbar from "~/components/Navbar";
 import FileUploader from "~/components/FileUploader";
 import {usePuterStore} from "~/lib/puter";
 import {useNavigate} from "react-router";
-import {convertPdfToImage} from "~/lib/pdf2img";
-import {generateUUID} from "~/lib/utils";
+import {convertPdfToImage, extractPdfText} from "~/lib/pdf2img";
+import {generateUUID, getErrorMessage} from "~/lib/utils";
 import {parseFeedbackResponse, extractFeedbackText} from "~/lib/feedback";
 import {prepareInstructions} from "../../constants";
 
@@ -36,65 +36,92 @@ const Upload = () => {
         setError(null);
         setIsProcessing(true);
 
-        setStatusText('Uploading the file...');
-        const uploadedFile = await fs.upload([file]);
-        if(!uploadedFile) return fail('Failed to upload your resume. Check your connection and try again.');
-
-        setStatusText('Converting to image...');
-        const imageFile = await convertPdfToImage(file);
-        if(!imageFile.file) return fail(`Could not render your PDF${imageFile.error ? ` (${imageFile.error})` : ''}. Make sure the file isn't corrupt or password-protected.`);
-
-        setStatusText('Uploading the image...');
-        const uploadedImage = await fs.upload([imageFile.file]);
-        if(!uploadedImage) return fail('Failed to upload the resume preview image. Try again.');
-
-        setStatusText('Analyzing your resume...');
-
-        let response = await ai.feedback(
-            uploadedFile.path,
-            prepareInstructions({ jobTitle, jobDescription })
-        );
+        // Hoisted so the catch below can clean up whatever made it into storage
+        // before the failure — otherwise a mid-flow error orphans the uploads.
+        let uploadedFile: FSItem | undefined;
+        let uploadedImage: FSItem | undefined;
 
         const cleanupUploads = async () => {
-            try { await fs.delete(uploadedFile.path); } catch {}
+            try { if (uploadedFile) await fs.delete(uploadedFile.path); } catch {}
             try { if (uploadedImage) await fs.delete(uploadedImage.path); } catch {}
         };
 
-        if (!response) {
-            await cleanupUploads();
-            return fail('The AI analyzer did not respond. Try again in a moment.');
-        }
-
-        let feedback = parseFeedbackResponse(extractFeedbackText(response));
-
-        if (!feedback) {
-            setStatusText('Retrying with stricter format...');
-            response = await ai.feedback(
-                uploadedFile.path,
-                prepareInstructions({ jobTitle, jobDescription, strict: true })
-            );
-            if (response) {
-                feedback = parseFeedbackResponse(extractFeedbackText(response));
+        try {
+            // Read the text first: it needs no network, so an unreadable PDF fails
+            // immediately instead of after two uploads we'd have to clean up.
+            setStatusText('Reading your resume...');
+            const extracted = await extractPdfText(file);
+            if (extracted.text.trim().length < 100) {
+                return fail(
+                    extracted.error
+                        ? `Could not read this PDF (${extracted.error}). Make sure it isn't corrupt or password-protected.`
+                        : "We couldn't find any text in this PDF — it looks like a scan or an image export. Re-save it as a text-based PDF and try again."
+                );
             }
-        }
 
-        if (!feedback) {
+            setStatusText('Uploading the file...');
+            uploadedFile = await fs.upload([file]);
+            if(!uploadedFile) return fail('Failed to upload your resume. Check your connection and try again.');
+
+            setStatusText('Converting to image...');
+            const imageFile = await convertPdfToImage(file);
+            if(!imageFile.file) {
+                await cleanupUploads();
+                return fail(`Could not render your PDF${imageFile.error ? ` (${imageFile.error})` : ''}. Make sure the file isn't corrupt or password-protected.`);
+            }
+
+            setStatusText('Uploading the image...');
+            uploadedImage = await fs.upload([imageFile.file]);
+            if(!uploadedImage) {
+                await cleanupUploads();
+                return fail('Failed to upload the resume preview image. Try again.');
+            }
+
+            setStatusText('Analyzing your resume...');
+
+            let response = await ai.feedback(
+                prepareInstructions({ jobTitle, jobDescription, resumeText: extracted.text })
+            );
+
+            if (!response) {
+                await cleanupUploads();
+                return fail('The AI analyzer did not respond. Try again in a moment.');
+            }
+
+            let feedback = parseFeedbackResponse(extractFeedbackText(response));
+
+            if (!feedback) {
+                setStatusText('Retrying with stricter format...');
+                response = await ai.feedback(
+                    prepareInstructions({ jobTitle, jobDescription, resumeText: extracted.text, strict: true })
+                );
+                if (response) {
+                    feedback = parseFeedbackResponse(extractFeedbackText(response));
+                }
+            }
+
+            if (!feedback) {
+                await cleanupUploads();
+                return fail('The AI returned a response we could not parse, even after a retry. Please try again — sometimes a fresh attempt produces cleaner output.');
+            }
+
+            const uuid = generateUUID();
+            const data = {
+                id: uuid,
+                resumePath: uploadedFile.path,
+                imagePath: uploadedImage.path,
+                companyName, jobTitle, jobDescription,
+                feedback,
+            };
+            await kv.set(`resume:${uuid}`, JSON.stringify(data));
+
+            setStatusText('Analysis complete, redirecting...');
+            navigate(`/resume/${uuid}`);
+        } catch (err) {
+            console.error('[analyze] failed', err);
             await cleanupUploads();
-            return fail('The AI returned a response we could not parse, even after a retry. Please try again — sometimes a fresh attempt produces cleaner output.');
+            return fail(getErrorMessage(err, 'Something went wrong while analyzing your resume. Please try again.'));
         }
-
-        const uuid = generateUUID();
-        const data = {
-            id: uuid,
-            resumePath: uploadedFile.path,
-            imagePath: uploadedImage.path,
-            companyName, jobTitle, jobDescription,
-            feedback,
-        };
-        await kv.set(`resume:${uuid}`, JSON.stringify(data));
-
-        setStatusText('Analysis complete, redirecting...');
-        navigate(`/resume/${uuid}`);
     }
 
     const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -109,7 +136,12 @@ const Upload = () => {
 
         if(!file) return;
 
-        handleAnalyze({ companyName, jobTitle, jobDescription, file });
+        // Safety net: nothing may escape as an unhandled rejection and leave the
+        // UI stuck on a status message with no way to recover.
+        handleAnalyze({ companyName, jobTitle, jobDescription, file }).catch((err) => {
+            console.error('[analyze] unhandled', err);
+            fail(getErrorMessage(err, 'Something went wrong while analyzing your resume. Please try again.'));
+        });
     }
 
     return (
