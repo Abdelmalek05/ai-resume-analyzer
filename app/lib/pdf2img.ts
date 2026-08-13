@@ -29,6 +29,60 @@ async function loadPdfJs(): Promise<any> {
   return loadPromise;
 }
 
+export interface PdfTextResult {
+  text: string;
+  pages: number;
+  error?: string;
+}
+
+/**
+ * Pull the text layer out of every page. We send this to the AI instead of
+ * attaching the PDF itself — a plain-text prompt is the call shape Puter
+ * handles most reliably, and it covers the whole document rather than the
+ * single page `convertPdfToImage` rasterises for the preview.
+ *
+ * Returns empty `text` for scanned/image-only PDFs, which have no text layer.
+ */
+export async function extractPdfText(
+  file: File | Blob
+): Promise<PdfTextResult> {
+  try {
+    const lib = await loadPdfJs();
+
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await lib.getDocument({ data: arrayBuffer }).promise;
+
+    const pages: string[] = [];
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
+
+      // `hasEOL` marks the end of a visual line — keep those breaks, since
+      // section headings and bullets carry meaning in a resume.
+      const pageText = (content.items as any[])
+        .map((item) =>
+          typeof item?.str === "string" ? item.str + (item.hasEOL ? "\n" : "") : ""
+        )
+        .join("")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+
+      if (pageText) pages.push(pageText);
+    }
+
+    return { text: pages.join("\n\n"), pages: pdf.numPages };
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : typeof err === "string"
+          ? err
+          : JSON.stringify(err);
+    return { text: "", pages: 0, error: `Failed to read PDF text: ${message}` };
+  }
+}
+
 export async function convertPdfToImage(
   file: File
 ): Promise<PdfConversionResult> {

@@ -73,10 +73,7 @@ interface PuterStore {
       testMode?: boolean,
       options?: PuterChatOptions
     ) => Promise<AIResponse | undefined>;
-    feedback: (
-      path: string,
-      message: string
-    ) => Promise<AIResponse | undefined>;
+    feedback: (message: string) => Promise<AIResponse | undefined>;
     img2txt: (
       image: string | File | Blob,
       testMode?: boolean
@@ -293,31 +290,20 @@ export const usePuterStore = create<PuterStore>((set, get) => {
     >;
   };
 
-  const feedback = async (path: string, message: string) => {
+  const feedback = async (message: string) => {
     const puter = getPuter();
     if (!puter) {
       setError("Puter.js not available");
       return;
     }
 
-    return puter.ai.chat(
-      [
-        {
-          role: "user",
-          content: [
-            {
-              type: "file",
-              puter_path: path,
-            },
-            {
-              type: "text",
-              text: message,
-            },
-          ],
-        },
-      ],
-      { model: FEEDBACK_MODEL }
-    ) as Promise<AIResponse | undefined>;
+    // Plain-string prompt, no file attachment. The resume text is extracted
+    // client-side (see lib/pdf2img.ts) and inlined into `message`. Attaching the
+    // stored PDF via a `{ type: "file", puter_path }` block stopped working and
+    // failed upstream with `upstream_provider_unavailable`.
+    return puter.ai.chat(message, { model: FEEDBACK_MODEL }) as Promise<
+      AIResponse | undefined
+    >;
   };
 
   const img2txt = async (image: string | File | Blob, testMode?: boolean) => {
@@ -404,7 +390,7 @@ export const usePuterStore = create<PuterStore>((set, get) => {
         testMode?: boolean,
         options?: PuterChatOptions
       ) => chat(prompt, imageURL, testMode, options),
-      feedback: (path: string, message: string) => feedback(path, message),
+      feedback: (message: string) => feedback(message),
       img2txt: (image: string | File | Blob, testMode?: boolean) =>
         img2txt(image, testMode),
     },
